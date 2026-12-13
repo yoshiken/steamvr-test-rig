@@ -1,6 +1,10 @@
 //! The rig's SteamVR session (Windows): what [`crate::command::Command`] does.
 
 mod aim;
+mod app;
+mod devices;
+mod events;
+mod inspect;
 mod overlay;
 mod settings;
 
@@ -21,6 +25,7 @@ use crate::{look_rotation_up, Devices, Hand, Head};
 type Overlay = &'static vr::VR_IVROverlay_FnTable;
 type System = &'static vr::VR_IVRSystem_FnTable;
 type Settings = &'static vr::VR_IVRSettings_FnTable;
+type Applications = &'static vr::VR_IVRApplications_FnTable;
 
 macro_rules! f {
     ($table:expr, $func:ident) => {
@@ -63,6 +68,7 @@ struct Session {
     overlay: Overlay,
     system: System,
     settings: Settings,
+    applications: Applications,
 }
 
 /// The rig: the virtual devices, an overlay-app session, its markers, and a stand-in process.
@@ -72,12 +78,17 @@ pub struct Rig {
     scene: Option<Scene>,
     markers: HashMap<String, u64>,
     fake: Option<Child>,
+    logs: Option<PathBuf>,
+    config: Option<PathBuf>,
+    app: Option<app::App>,
+    events: std::cell::RefCell<events::Events>,
 }
 
 impl Rig {
     /// Sets up the devices (the headset worn, both hands resting); SteamVR starts with
-    /// [`Command::Start`].
-    pub fn new() -> std::io::Result<Self> {
+    /// [`Command::Start`]. `root` is the isolated SteamVR's folder ([`crate::setup`]): its
+    /// logs for [`Command::Logs`] and the launched app's log, its config for tracker roles.
+    pub fn new(root: Option<PathBuf>) -> std::io::Result<Self> {
         let devices = Devices::open()?;
         devices.set_hand(0, rest(Side::Left));
         devices.set_hand(1, rest(Side::Right));
@@ -87,6 +98,10 @@ impl Rig {
             scene: None,
             markers: HashMap::new(),
             fake: None,
+            logs: root.as_ref().map(|r| r.join("logs")),
+            config: root.as_deref().map(crate::setup::config_dir),
+            app: None,
+            events: std::cell::RefCell::default(),
         })
     }
 
@@ -95,7 +110,16 @@ impl Rig {
         // SAFETY: one thread; OpenVR is used only between `start` and drop.
         unsafe {
             Ok(Some(match command {
-                Command::Start { scene } => self.start(scene)?,
+                Command::Start {
+                    scene,
+                    timeout_ms,
+                    controllers,
+                    trackers,
+                } => {
+                    self.set_tracker_roles(&trackers)?;
+                    self.devices.set_controllers(controllers.shared());
+                    self.start(scene, Duration::from_millis(timeout_ms))?
+                }
                 Command::Head {
                     tracked,
                     from,
@@ -112,32 +136,7 @@ impl Rig {
                     self.set_head(tracked, from, at, up, worn)?;
                     json!({ "at": at })
                 }
-                Command::Hand {
-                    hand,
-                    tracked,
-                    from,
-                    at,
-                    up,
-                    trigger,
-                    a,
-                    b,
-                    system,
-                    stick,
-                    aim_part,
-                } => {
-                    let pose = Hand {
-                        tracked,
-                        a: u32::from(a),
-                        b: u32::from(b),
-                        system: u32::from(system),
-                        stick,
-                        ..self
-                            .pointing(hand, from, at, up, aim_part)?
-                            .trigger(trigger)
-                    };
-                    self.set_hand(hand, pose)?;
-                    json!({})
-                }
+                hand @ Command::Hand { .. } => self.hand(hand)?,
                 Command::Aim {
                     hand,
                     overlay,
@@ -165,7 +164,17 @@ impl Rig {
                     color,
                 } => self.marker(&key, at, width, color)?,
                 Command::RemoveMarker { key } => self.remove_marker(&key)?,
-                Command::Capture { path, eye } => self.capture(Path::new(&path), eye)?,
+                Command::Capture {
+                    path,
+                    eye,
+                    regions,
+                    timeout_ms,
+                } => self.capture(
+                    path.as_deref().map(Path::new),
+                    eye,
+                    &regions,
+                    Duration::from_millis(timeout_ms),
+                )?,
                 Command::Setting { section, key, kind } => {
                     json!({ "value": self.setting(&section, &key, kind)? })
                 }
@@ -180,6 +189,53 @@ impl Rig {
                 }
                 Command::FakeProcess { run, exe } => self.fake_process(run, exe.as_deref())?,
                 Command::Origin => self.standing_origin()?,
+                Command::State => self.state()?,
+                Command::Wait {
+                    query,
+                    until,
+                    timeout_ms,
+                } => self.wait(*query, &until, Duration::from_millis(timeout_ms))?,
+                Command::Logs { lines } => self.log_tails(lines),
+                Command::Launch {
+                    exe,
+                    args,
+                    cwd,
+                    env,
+                    log,
+                } => self.launch(&exe, &args, cwd.as_deref(), &env, log.as_deref())?,
+                Command::Kill => json!({ "exit_code": self.app.take().and_then(app::App::kill) }),
+                Command::Controllers { kind } => self.switch_controllers(kind)?,
+                Command::Tracker {
+                    index,
+                    tracked,
+                    from,
+                    at,
+                    up,
+                } => self.tracker(index, tracked, from, at, up)?,
+                Command::Haptics => self.haptics(),
+                Command::Events { since } => {
+                    self.pump()?;
+                    self.events.borrow().since(since)
+                }
+                Command::Compare {
+                    expected,
+                    actual,
+                    eye,
+                    path,
+                    threshold,
+                    regions,
+                    diff,
+                    timeout_ms,
+                } => self.compare(
+                    Path::new(&expected),
+                    actual.as_deref().map(Path::new),
+                    u32::from(eye == Eye::Right),
+                    path.as_deref().map(Path::new),
+                    threshold,
+                    &regions,
+                    diff.as_deref().map(Path::new),
+                    Duration::from_millis(timeout_ms),
+                )?,
                 Command::Stop => return Ok(None),
             }))
         }
@@ -239,7 +295,7 @@ impl Rig {
         self.settle()
     }
 
-    unsafe fn start(&mut self, scene: bool) -> Result<Value, String> {
+    unsafe fn start(&mut self, scene: bool, timeout: Duration) -> Result<Value, String> {
         if self.vr.is_none() {
             let mut error = vr::EVRInitError_VRInitError_None;
             vr::VR_InitInternal(&mut error, vr::EVRApplicationType_VRApplication_Overlay);
@@ -250,6 +306,7 @@ impl Rig {
                 overlay: table(vr::IVROverlay_Version)?,
                 system: table(vr::IVRSystem_Version)?,
                 settings: table(vr::IVRSettings_Version)?,
+                applications: table(vr::IVRApplications_Version)?,
             };
             self.vr = Some(session);
             if scene {
@@ -257,7 +314,7 @@ impl Rig {
             }
         }
         let s = self.session()?.system;
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + timeout;
         let (left, right) = loop {
             let head = f!(s, IsTrackedDeviceConnected)(vr::k_unTrackedDeviceIndex_Hmd);
             let left = role(s, vr::ETrackedControllerRole_TrackedControllerRole_LeftHand)?;
@@ -361,21 +418,31 @@ impl Rig {
         Ok(json!({ "at": origin(&self.raw_from_standing()?) }))
     }
 
-    fn capture(&mut self, path: &Path, eye: Eye) -> Result<Value, String> {
+    fn capture(
+        &mut self,
+        path: Option<&Path>,
+        eye: Eye,
+        regions: &[[f32; 4]],
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let eye = match eye {
             Eye::Left => 0,
             Eye::Right => 1,
         };
-        let frame = self.devices.capture(eye, Duration::from_secs(3))?;
-        frame
-            .save_png(path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let frame = self.devices.capture(eye, timeout)?;
+        if let Some(path) = path {
+            frame
+                .save_png(path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        let regions: Vec<[u8; 3]> = regions.iter().map(|&r| frame.mean(Some(r))).collect();
         Ok(json!({
             "path": path,
             "width": frame.width,
             "height": frame.height,
             "mean": frame.mean(None),
             "center": frame.mean(Some([0.4, 0.4, 0.2, 0.2])),
+            "regions": regions,
         }))
     }
 
@@ -404,6 +471,7 @@ impl Rig {
 
 impl Drop for Rig {
     fn drop(&mut self) {
+        self.app = None;
         let _ = self.fake_process(false, None);
         self.remove_markers();
         self.scene = None;

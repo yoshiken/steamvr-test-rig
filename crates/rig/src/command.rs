@@ -39,6 +39,124 @@ fn tracking() -> u32 {
     crate::tracked::TRACKING
 }
 
+fn start_timeout() -> u64 {
+    30_000
+}
+
+fn capture_timeout() -> u64 {
+    3_000
+}
+
+fn wait_timeout() -> u64 {
+    10_000
+}
+
+fn log_lines() -> usize {
+    50
+}
+
+fn threshold() -> u8 {
+    40
+}
+
+/// Which controllers the hands are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ControllerKind {
+    /// Valve Index controllers (`knuckles`).
+    #[default]
+    Index,
+    /// HTC Vive wands (`vive_controller`).
+    Vive,
+}
+
+impl ControllerKind {
+    /// [`crate::Shared::controllers`].
+    pub fn shared(self) -> u32 {
+        match self {
+            Self::Index => crate::controllers::INDEX,
+            Self::Vive => crate::controllers::VIVE,
+        }
+    }
+
+    /// SteamVR's `Prop_ControllerType_String` for it.
+    pub fn controller_type(self) -> &'static str {
+        match self {
+            Self::Index => "knuckles",
+            Self::Vive => "vive_controller",
+        }
+    }
+}
+
+/// A trigger: `true` / `false` (fully pulled and clicked, or let go) or how far it is
+/// pulled, 0..=1 (it clicks at 1).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Pull {
+    /// Clicked or let go.
+    Clicked(bool),
+    /// How far.
+    Value(f32),
+}
+
+impl Default for Pull {
+    fn default() -> Self {
+        Self::Clicked(false)
+    }
+}
+
+impl Pull {
+    /// How far, 0..=1.
+    pub fn value(self) -> f32 {
+        match self {
+            Self::Clicked(b) => f32::from(u8::from(b)),
+            Self::Value(v) => v.clamp(0.0, 1.0),
+        }
+    }
+
+    /// Whether it clicks.
+    pub fn clicked(self) -> bool {
+        self.value() >= 1.0
+    }
+}
+
+/// SteamVR's role name (`TrackerRole_LeftFoot`) for a tracker role given as `left_foot`.
+pub fn tracker_role(name: &str) -> Result<&'static str, String> {
+    const ROLES: [&str; 17] = [
+        "TrackerRole_Handed",
+        "TrackerRole_LeftFoot",
+        "TrackerRole_RightFoot",
+        "TrackerRole_LeftShoulder",
+        "TrackerRole_RightShoulder",
+        "TrackerRole_LeftElbow",
+        "TrackerRole_RightElbow",
+        "TrackerRole_LeftKnee",
+        "TrackerRole_RightKnee",
+        "TrackerRole_LeftWrist",
+        "TrackerRole_RightWrist",
+        "TrackerRole_LeftAnkle",
+        "TrackerRole_RightAnkle",
+        "TrackerRole_Waist",
+        "TrackerRole_Chest",
+        "TrackerRole_Camera",
+        "TrackerRole_Keyboard",
+    ];
+    let camel: String = name
+        .split('_')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect();
+    ROLES
+        .iter()
+        .find(|r| r.strip_prefix("TrackerRole_") == Some(camel.as_str()))
+        .copied()
+        .ok_or_else(|| format!("no tracker role {name}"))
+}
+
 fn yes() -> bool {
     true
 }
@@ -56,6 +174,16 @@ pub enum Command {
         /// app under test is the scene app; the rig then joins as an overlay app.
         #[serde(default = "yes")]
         scene: bool,
+        /// How long to wait for SteamVR and the devices.
+        #[serde(default = "start_timeout")]
+        timeout_ms: u64,
+        /// Which controllers the hands start as.
+        #[serde(default)]
+        controllers: ControllerKind,
+        /// Tracker roles, tracker 0 first (`["waist", null, "left_foot"]`; `null` leaves one
+        /// without): SteamVR reads them when it starts.
+        #[serde(default)]
+        trackers: Vec<Option<String>>,
     },
     /// Puts the headset at `from` looking at `at`, or at a hand.
     Head {
@@ -94,25 +222,57 @@ pub enum Command {
         /// ahead, `up` = −X turns the back of a left hand up, +X the back of a right hand.
         #[serde(default)]
         up: Option<[f32; 3]>,
-        /// Trigger pulled.
+        /// Trigger: pulled (`true`) or how far, 0..=1. A pulled trigger counts as touched.
         #[serde(default)]
-        trigger: bool,
-        /// A button held. SteamVR's legacy binding for Index controllers turns A into the
-        /// grip (`k_EButton_Grip`).
+        trigger: Pull,
+        /// Trigger touched (not pulled).
+        #[serde(default)]
+        trigger_touch: bool,
+        /// A button held (Index). SteamVR's legacy binding for Index controllers turns A into
+        /// the grip (`k_EButton_Grip`).
         #[serde(default)]
         a: bool,
-        /// B button held.
+        /// A touched (Index).
+        #[serde(default)]
+        a_touch: bool,
+        /// B button held (Index).
         #[serde(default)]
         b: bool,
+        /// B touched (Index).
+        #[serde(default)]
+        b_touch: bool,
         /// System button held.
         #[serde(default)]
         system: bool,
-        /// Thumbstick `x, y`.
+        /// Thumbstick `x, y` (Index). Off center counts as touched.
         #[serde(default)]
         stick: [f32; 2],
+        /// Thumbstick pressed (Index).
+        #[serde(default)]
+        stick_click: bool,
+        /// Thumbstick touched (Index).
+        #[serde(default)]
+        stick_touch: bool,
+        /// Trackpad touched at `x, y`, −1..=1.
+        #[serde(default)]
+        pad: Option<[f32; 2]>,
+        /// Trackpad pressed (an Index controller's trackpad force at full).
+        #[serde(default)]
+        pad_click: bool,
+        /// Grip, 0..=1: an Index controller's squeeze; a Vive wand's grip button past 0.5.
+        #[serde(default)]
+        grip: f32,
+        /// Application menu button (Vive).
+        #[serde(default)]
+        menu: bool,
         /// Point with the controller's aim part, as in [`Command::Aim`].
         #[serde(default)]
         aim_part: bool,
+        /// Move there over this long, at an even speed that SteamVR reports (as a throw or a
+        /// swing needs), keeping the inputs it had; the inputs given take effect at the end,
+        /// while it still moves (let go of a trigger to throw). 0: be there at once.
+        #[serde(default)]
+        duration_ms: u64,
     },
     /// Points a hand at an overlay from in front of it: at its center, or at a point on it.
     Aim {
@@ -168,12 +328,51 @@ pub enum Command {
     /// Saves what the headset shows to one eye as a PNG: the layers the compositor hands the
     /// headset (the scene app's picture, overlays, SteamVR's own UI), blended, before lens
     /// distortion, at the render size.
+    ///
+    /// The answer has the mean color of the whole picture (`mean`), of its middle fifth
+    /// (`center`) and of each of `regions`.
     Capture {
-        /// Where the PNG goes.
-        path: String,
+        /// Where the PNG goes; none is written when absent.
+        #[serde(default)]
+        path: Option<String>,
         /// Which eye.
         #[serde(default)]
         eye: Eye,
+        /// Boxes `[x, y, w, h]`, 0..1 of the picture from its top left, to average.
+        #[serde(default)]
+        regions: Vec<[f32; 4]>,
+        /// How long to wait for the headset's next frame.
+        #[serde(default = "capture_timeout")]
+        timeout_ms: u64,
+    },
+    /// Compares what the headset shows (or the PNG `actual`) with the PNG `expected`: a
+    /// golden picture, or an earlier capture. Answers `mean_delta` (mean difference per
+    /// channel, 0..255) and `changed` (share of pixels where a channel differs by more than
+    /// `threshold`), for the whole picture and for each of `regions`.
+    Compare {
+        /// The PNG to compare with.
+        expected: String,
+        /// The PNG to check; a capture of what the headset shows now when absent.
+        #[serde(default)]
+        actual: Option<String>,
+        /// Which eye, for a capture.
+        #[serde(default)]
+        eye: Eye,
+        /// Where the capture goes too (a PNG), when `actual` is absent.
+        #[serde(default)]
+        path: Option<String>,
+        /// A channel difference above this counts the pixel as changed.
+        #[serde(default = "threshold")]
+        threshold: u8,
+        /// Boxes `[x, y, w, h]`, 0..1 from the top left, to compare on their own.
+        #[serde(default)]
+        regions: Vec<[f32; 4]>,
+        /// Where a picture of the differences goes (changed pixels red).
+        #[serde(default)]
+        diff: Option<String>,
+        /// How long to wait for the headset's next frame.
+        #[serde(default = "capture_timeout")]
+        timeout_ms: u64,
     },
     /// A SteamVR setting.
     Setting {
@@ -210,6 +409,83 @@ pub enum Command {
     },
     /// Where SteamVR's standing origin is in the raw tracking space.
     Origin,
+    /// What SteamVR is doing: whether the dashboard is open, the scene app (and whether the
+    /// rig launched it), the launched app, and every connected device with its names.
+    State,
+    /// Runs `query` (`poses`, `overlay`, `setting`, `capture`, `compare`, `state`, `haptics`,
+    /// `logs`, `events`)
+    /// until its answer meets `until` (see [`crate::predicate`]), and answers with it. Fails
+    /// after `timeout_ms` with the last answer.
+    Wait {
+        /// The command to repeat.
+        query: Box<Command>,
+        /// Conditions on its answer.
+        until: serde_json::Map<String, serde_json::Value>,
+        /// How long to try.
+        #[serde(default = "wait_timeout")]
+        timeout_ms: u64,
+    },
+    /// The last lines of SteamVR's logs (`vrserver`, `vrcompositor`) and the launched app's.
+    Logs {
+        /// Lines from each.
+        #[serde(default = "log_lines")]
+        lines: usize,
+    },
+    /// Starts the app under test with the isolated SteamVR's environment (and `env`), its
+    /// output going to `log`. It ends with the rig (or [`Command::Kill`]), along with every
+    /// process it started. One at a time: launching again ends the previous one.
+    Launch {
+        /// The program.
+        exe: String,
+        /// Its arguments.
+        #[serde(default)]
+        args: Vec<String>,
+        /// Its working folder.
+        #[serde(default)]
+        cwd: Option<String>,
+        /// More environment variables.
+        #[serde(default)]
+        env: std::collections::BTreeMap<String, String>,
+        /// Where its stdout and stderr go (`app.txt` in the logs folder when absent).
+        #[serde(default)]
+        log: Option<String>,
+    },
+    /// Ends the launched app and every process it started.
+    Kill,
+    /// Switches the hands to other controllers, as when the user picks up another pair: the
+    /// pair in use is switched off and the other connects, with the same poses and inputs.
+    Controllers {
+        /// Which.
+        #[serde(rename = "type")]
+        kind: ControllerKind,
+    },
+    /// Puts tracker `index` (0..8) at `from`, pointing at `at`. The first time, it connects
+    /// (with the role [`Command::Start`] gave it).
+    Tracker {
+        /// Which tracker.
+        index: usize,
+        /// See [`crate::tracked`].
+        #[serde(default = "tracking")]
+        tracked: u32,
+        /// Position.
+        from: [f32; 3],
+        /// What its −Z points at (no rotation when absent).
+        #[serde(default)]
+        at: Option<[f32; 3]>,
+        /// Which way its top turns.
+        #[serde(default)]
+        up: Option<[f32; 3]>,
+    },
+    /// Vibration apps asked of each hand: how many, and the last one's duration, frequency
+    /// and amplitude.
+    Haptics,
+    /// SteamVR's events since event number `since` (the rig keeps the last 512): `events`
+    /// (`seq`, `type`, `device`, …), their `types`, and `last` for the next `since`.
+    Events {
+        /// The last event already read (0: all kept).
+        #[serde(default)]
+        since: u64,
+    },
     /// Shuts the session down and exits.
     Stop,
 }
@@ -217,6 +493,22 @@ pub enum Command {
 impl Command {
     fn marker_width() -> f32 {
         0.5
+    }
+
+    /// Whether it only reads, so [`Command::Wait`] may repeat it.
+    pub fn is_query(&self) -> bool {
+        matches!(
+            self,
+            Self::Poses
+                | Self::Overlay { .. }
+                | Self::Setting { .. }
+                | Self::Capture { .. }
+                | Self::Compare { .. }
+                | Self::State
+                | Self::Haptics
+                | Self::Logs { .. }
+                | Self::Events { .. }
+        )
     }
 }
 
@@ -297,12 +589,22 @@ mod tests {
                 from: [0.0, 1.0, 0.0],
                 at: [0.0, 1.0, -1.0],
                 up: None,
-                trigger: false,
+                trigger: Pull::Clicked(false),
+                trigger_touch: false,
                 a: false,
+                a_touch: false,
                 b: false,
+                b_touch: false,
                 system: false,
                 stick: [0.0; 2],
+                stick_click: false,
+                stick_touch: false,
+                pad: None,
+                pad_click: false,
+                grip: 0.0,
+                menu: false,
                 aim_part: false,
+                duration_ms: 0,
             }
         );
         assert!(matches!(
@@ -333,10 +635,32 @@ mod tests {
 
     #[test]
     fn the_rig_is_the_scene_app_unless_told() {
-        assert_eq!(parse(r#"{"cmd":"start"}"#), Command::Start { scene: true });
         assert_eq!(
-            parse(r#"{"cmd":"start","scene":false}"#),
-            Command::Start { scene: false }
+            parse(r#"{"cmd":"start"}"#),
+            Command::Start {
+                scene: true,
+                timeout_ms: 30_000,
+                controllers: ControllerKind::Index,
+                trackers: Default::default(),
+            }
+        );
+        assert!(matches!(
+            parse(r#"{"cmd":"start","scene":false,"timeout_ms":90000,"controllers":"vive"}"#),
+            Command::Start {
+                scene: false,
+                timeout_ms: 90_000,
+                controllers: ControllerKind::Vive,
+                ..
+            }
+        ));
+        let Command::Start { trackers, .. } =
+            parse(r#"{"cmd":"start","trackers":["waist",null,"left_foot"]}"#)
+        else {
+            panic!()
+        };
+        assert_eq!(
+            trackers,
+            [Some("waist".into()), None, Some("left_foot".into())]
         );
     }
 
@@ -372,10 +696,16 @@ mod tests {
         assert_eq!(
             parse(r#"{"cmd":"capture","path":"a.png"}"#),
             Command::Capture {
-                path: "a.png".into(),
-                eye: Eye::Left
+                path: Some("a.png".into()),
+                eye: Eye::Left,
+                regions: vec![],
+                timeout_ms: 3_000,
             }
         );
+        assert!(matches!(
+            parse(r#"{"cmd":"capture","regions":[[0,0,0.5,0.5]]}"#),
+            Command::Capture { path: None, ref regions, .. } if regions.len() == 1
+        ));
         assert!(matches!(
             parse(r#"{"cmd":"capture","path":"a.png","eye":"right"}"#),
             Command::Capture {
@@ -416,6 +746,95 @@ mod tests {
                 kind: SettingKind::Bool,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn a_trigger_is_clicked_or_pulled_some_way() {
+        let trigger = |line: &str| match parse(line) {
+            Command::Hand { trigger, .. } => trigger,
+            other => panic!("{other:?}"),
+        };
+        let t = trigger(r#"{"cmd":"hand","hand":"left","trigger":true}"#);
+        assert_eq!((t.value(), t.clicked()), (1.0, true));
+        let t = trigger(r#"{"cmd":"hand","hand":"left","trigger":0.4}"#);
+        assert_eq!((t.value(), t.clicked()), (0.4, false));
+        let t = trigger(r#"{"cmd":"hand","hand":"left","trigger":1}"#);
+        assert!(t.clicked());
+        assert!(matches!(
+            parse(
+                r#"{"cmd":"hand","hand":"right","pad":[0.5,-0.5],"pad_click":true,"menu":true,"grip":1}"#
+            ),
+            Command::Hand {
+                pad: Some([0.5, -0.5]),
+                pad_click: true,
+                menu: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn tracker_roles_take_steamvr_names() {
+        assert_eq!(tracker_role("waist"), Ok("TrackerRole_Waist"));
+        assert_eq!(tracker_role("left_foot"), Ok("TrackerRole_LeftFoot"));
+        assert_eq!(tracker_role("right_elbow"), Ok("TrackerRole_RightElbow"));
+        assert_eq!(tracker_role("camera"), Ok("TrackerRole_Camera"));
+        assert!(tracker_role("tail").is_err());
+        assert!(tracker_role("").is_err());
+        assert!(matches!(
+            parse(r#"{"cmd":"tracker","index":0,"from":[0,1,0]}"#),
+            Command::Tracker {
+                index: 0,
+                tracked: 1,
+                at: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn controllers_switch_by_type() {
+        assert_eq!(
+            parse(r#"{"cmd":"controllers","type":"vive"}"#),
+            Command::Controllers {
+                kind: ControllerKind::Vive
+            }
+        );
+        assert_eq!(ControllerKind::Index.controller_type(), "knuckles");
+        assert!(
+            serde_json::from_str::<Command>(r#"{"cmd":"controllers","type":"touch"}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn wait_repeats_a_query() {
+        let w =
+            parse(r#"{"cmd":"wait","query":{"cmd":"overlay","key":"k"},"until":{"visible":true}}"#);
+        let Command::Wait {
+            query,
+            until,
+            timeout_ms,
+        } = w
+        else {
+            panic!("{w:?}")
+        };
+        assert!(query.is_query());
+        assert_eq!(until["visible"], true);
+        assert_eq!(timeout_ms, 10_000);
+        assert!(!parse(r#"{"cmd":"kill"}"#).is_query());
+        assert!(matches!(
+            parse(r#"{"cmd":"compare","expected":"golden.png"}"#),
+            Command::Compare {
+                actual: None,
+                threshold: 40,
+                diff: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"launch","exe":"a.exe","args":["-x"],"env":{"A":"1"}}"#),
+            Command::Launch { ref args, ref env, cwd: None, log: None, .. } if args == &["-x"] && env["A"] == "1"
         ));
     }
 }

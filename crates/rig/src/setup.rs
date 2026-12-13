@@ -181,6 +181,30 @@ pub fn runtime_drivers(runtime: &Path) -> Vec<String> {
     names
 }
 
+/// The config folder under a rig root.
+pub fn config_dir(root: &Path) -> PathBuf {
+    root.join("config")
+}
+
+/// Gives trackers their roles in the isolated `steamvr.vrsettings` (`trackers`: device path
+/// to `TrackerRole_…`). SteamVR reads the roles when it starts; set later, they are stored
+/// but not applied.
+pub fn set_tracker_roles(config: &Path, roles: &[(String, String)]) -> Result<(), String> {
+    let path = config.join("steamvr.vrsettings");
+    let text = std::fs::read_to_string(&path).map_err(io(&path))?;
+    let mut settings: Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let trackers = settings
+        .as_object_mut()
+        .ok_or("steamvr.vrsettings is not an object")?
+        .entry("trackers")
+        .or_insert_with(|| json!({}));
+    for (device, role) in roles {
+        trackers[device.as_str()] = json!(role);
+    }
+    write_json(&path, &settings)
+}
+
 /// Lays out the isolated SteamVR under `options.root` and returns where it is.
 pub fn prepare(options: &Options) -> Result<Isolated, String> {
     let root = std::path::absolute(&options.root).map_err(io(&options.root))?;
@@ -200,7 +224,7 @@ pub fn prepare(options: &Options) -> Result<Isolated, String> {
     })?;
     write_json(&driver.join("driver.vrdrivermanifest"), &manifest())?;
 
-    let config = root.join("config");
+    let config = config_dir(&root);
     let logs = root.join("logs");
     // A fresh config each run: settings a test changed never leak into the next.
     let _ = std::fs::remove_dir_all(&config);
@@ -311,6 +335,34 @@ mod tests {
         assert_eq!(p["runtime"], json!(["C:/Steam/SteamVR"]));
         assert_eq!(p["config"], json!(["C:/r/config"]));
         assert_eq!(manifest()["name"], DRIVER);
+    }
+
+    #[test]
+    fn tracker_roles_go_into_the_settings_before_steamvr_starts() {
+        let dir =
+            std::env::temp_dir().join(format!("steamvr-test-rig-roles-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_json(
+            &dir.join("steamvr.vrsettings"),
+            &steamvr_settings(&[], [64, 64]),
+        )
+        .unwrap();
+        let waist = ("/devices/x/t0".to_string(), "TrackerRole_Waist".to_string());
+        let foot = (
+            "/devices/x/t1".to_string(),
+            "TrackerRole_LeftFoot".to_string(),
+        );
+        set_tracker_roles(&dir, &[waist]).unwrap();
+        set_tracker_roles(&dir, &[foot]).unwrap();
+        let s: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("steamvr.vrsettings")).unwrap())
+                .unwrap();
+        assert_eq!(s["trackers"]["/devices/x/t0"], "TrackerRole_Waist");
+        assert_eq!(s["trackers"]["/devices/x/t1"], "TrackerRole_LeftFoot");
+        // The rest stays.
+        assert_eq!(s["steamvr"]["forcedDriver"], DRIVER);
+        assert!(set_tracker_roles(&dir.join("missing"), &[]).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

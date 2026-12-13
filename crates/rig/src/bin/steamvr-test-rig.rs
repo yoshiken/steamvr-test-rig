@@ -3,15 +3,20 @@
 //! - `serve`: lays out an isolated SteamVR, prints one `{"ready": true, "env": {...}}` line
 //!   (start the app under test with that environment), then answers one JSON command per
 //!   line on stdin with one JSON line on stdout (`{"ok": true, ...}` or
-//!   `{"ok": false, "error": "..."}`, with the request's `id`). On `stop` or the end of
+//!   `{"ok": false, "error": "...", "logs": {...}}`, with the request's `id`). On `stop` or the end of
 //!   stdin it stops every SteamVR process. See `steamvr_test_rig::command`.
 //!   SteamVR runs on a desktop of its own, so its windows never show on the user's screen;
 //!   `--visible` keeps it on the user's desktop (to watch a run).
 //! - `setup`: only lays out the isolated SteamVR and prints the environment.
 //! - `idle`: waits forever (the stand-in of `fake_process`).
-//! - `scene-app`: the rig's minimal scene app (started by `start`; ends when stdin closes).
+//! - `scene-app [--color R,G,B] [--pulse MS] [--detached]`: the rig's minimal scene app
+//!   (started by `start`; ends when stdin closes). With options, a stand-in app under test.
 
 use std::path::PathBuf;
+
+/// Lines of each log an error carries.
+#[cfg(windows)]
+const ERROR_LOG_LINES: usize = 15;
 
 const USAGE: &str = "usage: steamvr-test-rig <serve|setup> [--root DIR] [--driver DLL] [--render WxH] [--refuse-if-running IMAGE]... [--visible]";
 
@@ -64,7 +69,15 @@ fn main() {
     let mut args = std::env::args().skip(1).peekable();
     #[cfg(windows)]
     if args.peek().map(String::as_str) == Some("scene-app") {
-        std::process::exit(steamvr_test_rig::scene_app());
+        args.next();
+        let code = match steamvr_test_rig::SceneOptions::parse(args) {
+            Ok(options) => steamvr_test_rig::scene_app(&options),
+            Err(e) => {
+                eprintln!("{e}");
+                2
+            }
+        };
+        std::process::exit(code);
     }
     if args.peek().map(String::as_str) == Some("idle") {
         loop {
@@ -140,7 +153,13 @@ fn run(args: Args) -> i32 {
         .iter()
         .map(|(k, v)| (k.clone(), v.clone().into()))
         .collect();
-    let ready = serde_json::json!({ "ready": true, "root": isolated.root, "logs": isolated.logs, "env": env });
+    let ready = serde_json::json!({
+        "ready": true,
+        "protocol": steamvr_test_rig::PROTOCOL,
+        "root": isolated.root,
+        "logs": isolated.logs,
+        "env": env,
+    });
     println!("{ready}");
     if args.command == "setup" {
         return 0;
@@ -149,18 +168,18 @@ fn run(args: Args) -> i32 {
         // SAFETY: still one thread; OpenVR reads these when the rig joins SteamVR.
         unsafe { std::env::set_var(k, v) };
     }
-    let code = serve();
+    let code = serve(isolated.root.clone());
     setup::stop_steamvr(&[]);
     code
 }
 
 #[cfg(windows)]
-fn serve() -> i32 {
+fn serve(root: PathBuf) -> i32 {
     use std::io::{BufRead, Write};
     use steamvr_test_rig::command::Command;
     use steamvr_test_rig::Rig;
 
-    let mut rig = match Rig::new() {
+    let mut rig = match Rig::new(Some(root)) {
         Ok(rig) => rig,
         Err(e) => {
             eprintln!("shared memory: {e}");
@@ -176,17 +195,23 @@ fn serve() -> i32 {
         // The answer carries the request's `id`: OpenVR may print to stdout too.
         let request = serde_json::from_str::<serde_json::Value>(&line);
         let id = request.as_ref().ok().and_then(|v| v.get("id").cloned());
-        let answer = request
-            .and_then(serde_json::from_value::<Command>)
-            .map_err(|e| e.to_string())
-            .and_then(|command| rig.handle(command));
-        let (mut reply, stop) = match answer {
-            Ok(Some(mut value)) => {
-                value["ok"] = true.into();
-                (value, false)
-            }
-            Ok(None) => (serde_json::json!({ "ok": true }), true),
-            Err(e) => (serde_json::json!({ "ok": false, "error": e }), false),
+        let (mut reply, stop) = match request.and_then(serde_json::from_value::<Command>) {
+            Err(e) => (
+                serde_json::json!({ "ok": false, "error": e.to_string() }),
+                false,
+            ),
+            Ok(command) => match rig.handle(command) {
+                Ok(Some(mut value)) => {
+                    value["ok"] = true.into();
+                    (value, false)
+                }
+                Ok(None) => (serde_json::json!({ "ok": true }), true),
+                // What SteamVR and the app said last, to tell why.
+                Err(e) => (
+                    serde_json::json!({ "ok": false, "error": e, "logs": rig.log_tails(ERROR_LOG_LINES) }),
+                    false,
+                ),
+            },
         };
         reply["id"] = id.unwrap_or(serde_json::Value::Null);
         let _ = writeln!(out, "{reply}");

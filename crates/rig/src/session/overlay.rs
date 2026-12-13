@@ -76,13 +76,15 @@ impl Rig {
         )))
     }
 
-    /// Drains the rig's event queue: SteamVR keeps an app's view of other overlays current
-    /// through it.
-    unsafe fn pump(&self) -> Result<(), String> {
+    /// Drains the rig's event queue (keeping the events for `events`): SteamVR keeps an app's
+    /// view of other overlays current through it.
+    pub(super) unsafe fn pump(&self) -> Result<(), String> {
         let s = self.session()?.system;
         let mut event = std::mem::zeroed::<vr::VREvent_t>();
         let size = std::mem::size_of::<vr::VREvent_t>() as u32;
-        while f!(s, PollNextEvent)(&mut event, size) {}
+        while f!(s, PollNextEvent)(&mut event, size) {
+            self.events.borrow_mut().push(&event);
+        }
         Ok(())
     }
 

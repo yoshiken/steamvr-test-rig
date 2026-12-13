@@ -148,9 +148,98 @@ pub fn to_raw(
     (origin(&m), quat_of(&m))
 }
 
+/// The point `t` (0..=1) of the way from `a` to `b`.
+pub fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// The rotation `t` (0..=1) of the way from `a` to `b` (`w, x, y, z`), the short way round.
+pub fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let mut dot: f32 = (0..4).map(|i| a[i] * b[i]).sum();
+    let b = if dot < 0.0 {
+        dot = -dot;
+        b.map(|v| -v)
+    } else {
+        b
+    };
+    let (wa, wb) = if dot > 0.9995 {
+        (1.0 - t, t)
+    } else {
+        let theta = dot.clamp(-1.0, 1.0).acos();
+        let sin = theta.sin();
+        (((1.0 - t) * theta).sin() / sin, (t * theta).sin() / sin)
+    };
+    let q: [f32; 4] = std::array::from_fn(|i| a[i] * wa + b[i] * wb);
+    let len = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
+    q.map(|v| v / len)
+}
+
+/// The velocity (per second) that goes from `a` to `b` in `dt` seconds.
+pub fn velocity(a: [f32; 3], b: [f32; 3], dt: f32) -> [f32; 3] {
+    std::array::from_fn(|i| (b[i] - a[i]) / dt.max(1e-6))
+}
+
+/// The angular velocity (axis times radians per second, in the frame the rotations are
+/// given in) that turns `a` into `b` in `dt` seconds.
+pub fn angular_velocity(a: [f32; 4], b: [f32; 4], dt: f32) -> [f32; 3] {
+    // b · a⁻¹: the turn from a to b, in the outer frame.
+    let [aw, ax, ay, az] = a;
+    let (cw, cx, cy, cz) = (aw, -ax, -ay, -az);
+    let [bw, bx, by, bz] = b;
+    let mut d = [
+        bw * cw - bx * cx - by * cy - bz * cz,
+        bw * cx + bx * cw + by * cz - bz * cy,
+        bw * cy - bx * cz + by * cw + bz * cx,
+        bw * cz + bx * cy - by * cx + bz * cw,
+    ];
+    if d[0] < 0.0 {
+        d = d.map(|v| -v);
+    }
+    let sin = (d[1] * d[1] + d[2] * d[2] + d[3] * d[3]).sqrt();
+    if sin < 1e-7 {
+        return [0.0; 3];
+    }
+    let angle = 2.0 * sin.atan2(d[0]);
+    let k = angle / sin / dt.max(1e-6);
+    [d[1] * k, d[2] * k, d[3] * k]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moves_are_interpolated_and_have_speed() {
+        assert_eq!(
+            lerp([0.0, 1.0, 0.0], [2.0, 1.0, -4.0], 0.5),
+            [1.0, 1.0, -2.0]
+        );
+        assert_eq!(velocity([0.0; 3], [1.0, 0.0, -2.0], 0.5), [2.0, 0.0, -4.0]);
+        // A quarter turn about +Y.
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let (a, b) = ([1.0, 0.0, 0.0, 0.0], [h, 0.0, h, 0.0]);
+        let mid = slerp(a, b, 0.5);
+        let eighth = (std::f32::consts::PI / 8.0).cos();
+        assert!(
+            (mid[0] - eighth).abs() < 1e-4 && mid[1].abs() < 1e-6,
+            "{mid:?}"
+        );
+        assert_eq!(slerp(a, b, 0.0), a);
+        assert!(slerp(a, b, 1.0)
+            .iter()
+            .zip(b)
+            .all(|(x, y)| (x - y).abs() < 1e-5));
+        // π/2 in half a second: π rad/s about +Y.
+        let w = angular_velocity(a, b, 0.5);
+        assert!(
+            w[0].abs() < 1e-5 && (w[1] - std::f32::consts::PI).abs() < 1e-4 && w[2].abs() < 1e-5,
+            "{w:?}"
+        );
+        assert_eq!(angular_velocity(a, a, 0.1), [0.0; 3]);
+        // The short way round, whichever sign the quaternion has.
+        let w = angular_velocity(a, b.map(|v| -v), 0.5);
+        assert!((w[1] - std::f32::consts::PI).abs() < 1e-4, "{w:?}");
+    }
 
     const IDENTITY: Matrix = [
         [1.0, 0.0, 0.0, 0.0],

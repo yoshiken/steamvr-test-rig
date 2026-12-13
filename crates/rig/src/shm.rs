@@ -12,7 +12,10 @@ use windows::Win32::System::Memory::{
 };
 
 use crate::image::{Frame, Order};
-use crate::{capture_status, Capture, Hand, Head, Shared, MAGIC, MAP_SIZE, NAME, PIXELS_OFFSET};
+use crate::{
+    capture_status, controllers, Capture, Hand, Haptic, Head, Shared, Tracker, MAGIC, MAP_SIZE,
+    NAME, PIXELS_OFFSET, TRACKERS,
+};
 
 /// The virtual headset and hands, while this value lives (the driver keeps the last state
 /// after).
@@ -53,6 +56,9 @@ impl Devices {
             devices.set_hand(0, Hand::default());
             devices.set_hand(1, Hand::default());
             addr_of_mut!((*view).capture).write_volatile(Capture::default());
+            addr_of_mut!((*view).controllers).write_volatile(controllers::INDEX);
+            addr_of_mut!((*view).trackers).write_volatile([Tracker::default(); TRACKERS]);
+            addr_of_mut!((*view).haptics).write_volatile([Haptic::default(); 2]);
             addr_of_mut!((*view).magic).write_volatile(MAGIC);
             Ok(devices)
         }
@@ -82,6 +88,32 @@ impl Devices {
         assert!(i < 2, "hand {i}");
         // SAFETY: as above.
         unsafe { addr_of!((*self.view).hands[i]).read_volatile() }
+    }
+
+    /// Which controllers the hands are (see [`controllers`]).
+    pub fn set_controllers(&self, kind: u32) {
+        // SAFETY: as above.
+        unsafe { addr_of_mut!((*self.view).controllers).write_volatile(kind) }
+    }
+
+    /// Sets tracker `i` for the driver's next frame.
+    pub fn set_tracker(&self, i: usize, tracker: Tracker) {
+        assert!(i < TRACKERS, "tracker {i}");
+        // SAFETY: as above.
+        unsafe { addr_of_mut!((*self.view).trackers[i]).write_volatile(tracker) }
+    }
+
+    /// Tracker `i` as last set.
+    pub fn tracker(&self, i: usize) -> Tracker {
+        assert!(i < TRACKERS, "tracker {i}");
+        // SAFETY: as above.
+        unsafe { addr_of!((*self.view).trackers[i]).read_volatile() }
+    }
+
+    /// Vibration asked of the left and right hand so far.
+    pub fn haptics(&self) -> [Haptic; 2] {
+        // SAFETY: as above; the driver writes each field whole.
+        unsafe { addr_of!((*self.view).haptics).read_volatile() }
     }
 
     /// Frames the driver has run since it found this memory.

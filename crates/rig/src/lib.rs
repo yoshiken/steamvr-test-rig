@@ -2,8 +2,10 @@
 //!
 //! - [`setup`] lays out an isolated SteamVR (its own config, logs and driver list) so tests
 //!   never read or write the user's SteamVR settings or load the drivers they registered.
-//! - The test driver (`crates/driver`) gives that SteamVR a virtual headset and two
-//!   Index-like controllers. Tests move them by writing [`Shared`] into shared memory; the
+//! - The test driver (`crates/driver`) gives that SteamVR a virtual headset, two controllers
+//!   (Index controllers or Vive wands) and up to [`TRACKERS`] trackers, named as the real
+//!   ones are (a Valve Index on lighthouse tracking), so apps that tell hardware apart by
+//!   SteamVR's device properties take them for it. Tests move them by writing [`Shared`] into shared memory; the
 //!   driver reads it every frame. The layout is mirrored in `crates/driver/shim/shared.h`,
 //!   which checks the sizes.
 //! - The driver's display is windowless (direct mode): the compositor hands it each frame's
@@ -14,7 +16,9 @@
 #![warn(missing_docs)]
 
 /// Name of the shared memory (the user's session).
-pub const NAME: &str = "Local\\steamvr-test-rig-v2";
+pub const NAME: &str = "Local\\steamvr-test-rig-v3";
+/// The version of the JSON protocol (in the `ready` line). 0.x: it changes when it must.
+pub const PROTOCOL: u32 = 1;
 /// First field of [`Shared`] once the rig has set it up.
 pub const MAGIC: u32 = 0x5354_5652;
 
@@ -88,6 +92,30 @@ pub struct Hand {
     pub b: u32,
     /// Thumbstick `x, y`, −1..=1 (up is +y).
     pub stick: [f32; 2],
+    /// Trigger touched.
+    pub trigger_touch: u32,
+    /// A touched.
+    pub a_touch: u32,
+    /// B touched.
+    pub b_touch: u32,
+    /// Thumbstick pressed.
+    pub stick_click: u32,
+    /// Thumbstick touched.
+    pub stick_touch: u32,
+    /// Trackpad `x, y`, −1..=1, while touched.
+    pub pad: [f32; 2],
+    /// Trackpad touched.
+    pub pad_touch: u32,
+    /// Trackpad pressed (an Index controller's trackpad force goes to 1).
+    pub pad_click: u32,
+    /// Grip, 0..=1 (an Index controller's squeeze; a Vive wand's grip button past 0.5).
+    pub grip: f32,
+    /// A Vive wand's application menu button.
+    pub menu: u32,
+    /// Velocity, meters per second (raw tracking space), while it moves.
+    pub velocity: [f32; 3],
+    /// Angular velocity, axis times radians per second (raw tracking space).
+    pub angular_velocity: [f32; 3],
 }
 
 impl Default for Hand {
@@ -102,6 +130,18 @@ impl Default for Hand {
             a: 0,
             b: 0,
             stick: [0.0; 2],
+            trigger_touch: 0,
+            a_touch: 0,
+            b_touch: 0,
+            stick_click: 0,
+            stick_touch: 0,
+            pad: [0.0; 2],
+            pad_touch: 0,
+            pad_click: 0,
+            grip: 0.0,
+            menu: 0,
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
         }
     }
 }
@@ -167,8 +207,59 @@ pub mod capture_status {
     pub const GPU: u32 = 4;
 }
 
+/// A tracker (a Vive tracker), in SteamVR's raw tracking space. The driver adds it the first
+/// time `present` is set; its role comes from SteamVR's `trackers` setting.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tracker {
+    /// 1 once the tracker should exist.
+    pub present: u32,
+    /// See [`tracked`].
+    pub tracked: u32,
+    /// Position.
+    pub position: [f32; 3],
+    /// Orientation, `w, x, y, z`.
+    pub rotation: [f32; 4],
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Self {
+            present: 0,
+            tracked: tracked::OUT_OF_RANGE,
+            position: [0.0; 3],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+        }
+    }
+}
+
+/// Vibration an app asked a hand for, as the driver saw it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Haptic {
+    /// Vibrations so far.
+    pub count: u32,
+    /// The last one's length in seconds.
+    pub duration: f32,
+    /// The last one's frequency in Hz.
+    pub frequency: f32,
+    /// The last one's amplitude, 0..=1.
+    pub amplitude: f32,
+}
+
+/// Which controllers the hands are ([`Shared::controllers`]).
+pub mod controllers {
+    /// Valve Index controllers (`knuckles`).
+    pub const INDEX: u32 = 0;
+    /// HTC Vive wands (`vive_controller`).
+    pub const VIVE: u32 = 1;
+}
+
+/// The most trackers.
+pub const TRACKERS: usize = 8;
+
 /// Where the captured picture starts in the shared memory.
-pub const PIXELS_OFFSET: usize = 256;
+pub const PIXELS_OFFSET: usize = 1024;
 /// The largest capture side.
 pub const MAX_SIDE: u32 = 2048;
 /// The size of the shared memory: [`Shared`], then room for a [`MAX_SIDE`]² picture.
@@ -188,6 +279,12 @@ pub struct Shared {
     pub hands: [Hand; 2],
     /// The last capture.
     pub capture: Capture,
+    /// Which controllers are connected (see [`controllers`]); the others are switched off.
+    pub controllers: u32,
+    /// Trackers.
+    pub trackers: [Tracker; TRACKERS],
+    /// Vibration asked of the left and right hand (written by the driver).
+    pub haptics: [Haptic; 2],
 }
 
 /// The rotation whose −Z points from `from` toward `at`, `w, x, y, z`, with +Y as close to
@@ -239,6 +336,9 @@ pub const BACKGROUND: [u8; 4] = [40, 40, 40, 255];
 pub mod command;
 pub mod geometry;
 pub mod image;
+pub mod logs;
+pub mod predicate;
+pub mod probe;
 pub mod setup;
 
 #[cfg(windows)]
@@ -252,7 +352,7 @@ mod session;
 #[cfg(windows)]
 mod shm;
 #[cfg(windows)]
-pub use scene::scene_app;
+pub use scene::{scene_app, SceneOptions};
 #[cfg(windows)]
 pub use session::Rig;
 #[cfg(windows)]
@@ -331,9 +431,11 @@ mod tests {
     fn the_layout_matches_the_driver() {
         // crates/driver/shim/driver.cpp static_asserts the same sizes.
         assert_eq!(std::mem::size_of::<Head>(), 36);
-        assert_eq!(std::mem::size_of::<Hand>(), 60);
+        assert_eq!(std::mem::size_of::<Hand>(), 128);
         assert_eq!(std::mem::size_of::<Capture>(), 32);
-        assert_eq!(std::mem::size_of::<Shared>(), 196);
+        assert_eq!(std::mem::size_of::<Tracker>(), 36);
+        assert_eq!(std::mem::size_of::<Haptic>(), 16);
+        assert_eq!(std::mem::size_of::<Shared>(), 656);
         const _: () = assert!(std::mem::size_of::<Shared>() <= PIXELS_OFFSET);
     }
 }
