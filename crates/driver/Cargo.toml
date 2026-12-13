@@ -1,0 +1,20 @@
+[package]
+name = "steamvr-test-rig-driver"
+description = "Test-only SteamVR driver: a headset and two Index-like controllers moved through shared memory by steamvr-test-rig."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+# SteamVR loads bin/win64/driver_<name>.dll.
+name = "driver_steamvr_test_rig"
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc = "1"
+
+[lints]
+workspace = true

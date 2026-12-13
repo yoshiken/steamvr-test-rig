@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/rig", "crates/driver"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/yoshiken/steamvr-test-rig"
+rust-version = "1.90"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+dead_code = "warn"
+unused_imports = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+cognitive_complexity = "warn"
+too_many_lines = "warn"

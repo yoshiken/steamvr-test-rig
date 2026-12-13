@@ -1,0 +1,34 @@
+[package]
+name = "steamvr-test-rig"
+description = "Drive SteamVR without a headset for end-to-end tests: an isolated SteamVR, a virtual headset and controllers, overlay inspection, and screen capture."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+png = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+openvr_bindings = "2.1.1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_Memory",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true
