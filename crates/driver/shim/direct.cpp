@@ -1,5 +1,7 @@
 #include "direct.h"
 
+#include "pixels.h"
+
 #include <dxgi.h>
 
 #include <algorithm>
@@ -13,98 +15,8 @@ using Microsoft::WRL::ComPtr;
 
 namespace rig {
 
-namespace {
-
-float SrgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
-
-uint8_t LinearToSrgb(float c) {
-    c = std::clamp(c, 0.0f, 1.0f);
-    float s = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
-    return static_cast<uint8_t>(std::lround(s * 255.0f));
-}
-
-float Half(uint16_t h) {
-    uint32_t sign = (h >> 15) & 1, exp = (h >> 10) & 0x1f, mant = h & 0x3ff;
-    float v;
-    if (exp == 0) {
-        v = std::ldexp(static_cast<float>(mant), -24);
-    } else if (exp == 31) {
-        v = mant ? 0.0f : 65504.0f;
-    } else {
-        v = std::ldexp(static_cast<float>(mant | 0x400), static_cast<int>(exp) - 25);
-    }
-    return sign ? -v : v;
-}
-
-// How a format's texels read back: linear RGBA floats.
-enum class Kind { Rgba8, Bgra8, Bgrx8, Rgba16f, Rgb10a2, None };
-
-Kind KindOf(DXGI_FORMAT f) {
-    switch (f) {
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-        case DXGI_FORMAT_R8G8B8A8_UNORM:
-        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-            return Kind::Rgba8;
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-        case DXGI_FORMAT_B8G8R8A8_UNORM:
-        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-            return Kind::Bgra8;
-        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
-        case DXGI_FORMAT_B8G8R8X8_UNORM:
-        case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
-            return Kind::Bgrx8;
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
-        case DXGI_FORMAT_R16G16B16A16_FLOAT:
-            return Kind::Rgba16f;
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-        case DXGI_FORMAT_R10G10B10A2_UNORM:
-            return Kind::Rgb10a2;
-        default:
-            return Kind::None;
-    }
-}
-
-// Texel (x, y) of a mapped row as linear RGBA. 8- and 10-bit texels hold what the display
-// shows (sRGB), whatever the view format; half floats are linear.
-void Texel(Kind kind, const uint8_t *row, uint32_t x, float out[4]) {
-    switch (kind) {
-        case Kind::Rgba8:
-        case Kind::Bgra8:
-        case Kind::Bgrx8: {
-            const uint8_t *p = row + x * 4;
-            bool bgr = kind != Kind::Rgba8;
-            out[0] = SrgbToLinear(p[bgr ? 2 : 0] / 255.0f);
-            out[1] = SrgbToLinear(p[1] / 255.0f);
-            out[2] = SrgbToLinear(p[bgr ? 0 : 2] / 255.0f);
-            out[3] = kind == Kind::Bgrx8 ? 1.0f : p[3] / 255.0f;
-            return;
-        }
-        case Kind::Rgba16f: {
-            uint16_t h[4];
-            std::memcpy(h, row + x * 8, sizeof(h));
-            for (int i = 0; i < 4; ++i) {
-                out[i] = Half(h[i]);
-            }
-            out[3] = std::clamp(out[3], 0.0f, 1.0f);
-            return;
-        }
-        case Kind::Rgb10a2: {
-            uint32_t v;
-            std::memcpy(&v, row + x * 4, sizeof(v));
-            out[0] = SrgbToLinear((v & 0x3ff) / 1023.0f);
-            out[1] = SrgbToLinear(((v >> 10) & 0x3ff) / 1023.0f);
-            out[2] = SrgbToLinear(((v >> 20) & 0x3ff) / 1023.0f);
-            out[3] = (v >> 30) / 3.0f;
-            return;
-        }
-        case Kind::None:
-            break;
-    }
-    out[0] = out[1] = out[2] = 0.0f;
-    out[3] = 1.0f;
-}
-
-}  // namespace
+using pixels::Kind;
+using pixels::KindOf;
 
 bool Direct::Init(double hz, uint32_t width, uint32_t height) {
     width_ = width;
@@ -235,20 +147,17 @@ uint32_t Direct::CopyLayers(const std::vector<Layer> &layers, uint32_t eye, std:
             return 0x10000 | desc.SampleDesc.Count;
         }
         const vr::VRTextureBounds_t &b = l.bounds;
-        auto px = [](float t, uint32_t size) {
-            return static_cast<uint32_t>(std::clamp(std::lround(t * size), 0L, static_cast<long>(size)));
-        };
-        D3D11_BOX box{px(std::min(b.uMin, b.uMax), desc.Width), px(std::min(b.vMin, b.vMax), desc.Height), 0,
-                      px(std::max(b.uMin, b.uMax), desc.Width), px(std::max(b.vMin, b.vMax), desc.Height), 1};
-        if (box.right <= box.left || box.bottom <= box.top) {
+        pixels::Box region{};
+        if (!pixels::BoxOf(b.uMin, b.vMin, b.uMax, b.vMax, desc.Width, desc.Height, &region)) {
             continue;
         }
+        D3D11_BOX box{region.left, region.top, 0, region.right, region.bottom, 1};
         Copy copy{};
         copy.format = desc.Format;
         copy.width = box.right - box.left;
         copy.height = box.bottom - box.top;
-        copy.flip_u = b.uMin > b.uMax;
-        copy.flip_v = b.vMin > b.vMax;
+        copy.flip_u = region.flip_u;
+        copy.flip_v = region.flip_v;
         D3D11_TEXTURE2D_DESC sd{};
         sd.Width = copy.width;
         sd.Height = copy.height;
@@ -290,37 +199,14 @@ void Direct::Finish(volatile Shared *shared, std::vector<Copy> &copies, uint32_t
                 status = kCaptureGpu;
                 break;
             }
-            Kind kind = KindOf(c.format);
-            const auto *data = static_cast<const uint8_t *>(m.pData);
-            for (uint32_t y = 0; y < h; ++y) {
-                uint32_t sy = std::min(c.height - 1, static_cast<uint32_t>((y + 0.5) * c.height / h));
-                if (c.flip_v) {
-                    sy = c.height - 1 - sy;
-                }
-                const uint8_t *row = data + size_t{sy} * m.RowPitch;
-                for (uint32_t x = 0; x < w; ++x) {
-                    uint32_t sx = std::min(c.width - 1, static_cast<uint32_t>((x + 0.5) * c.width / w));
-                    if (c.flip_u) {
-                        sx = c.width - 1 - sx;
-                    }
-                    float t[4];
-                    Texel(kind, row, sx, t);
-                    // The scene is opaque; each layer over it is blended by its alpha.
-                    float a = i == 0 ? 1.0f : t[3];
-                    float *o = &rgb[(size_t{y} * w + x) * 3];
-                    for (int k = 0; k < 3; ++k) {
-                        o[k] = t[k] * a + o[k] * (1.0f - a);
-                    }
-                }
-            }
+            // The scene is opaque; each layer over it is blended by its alpha.
+            pixels::Draw(pixels::Layer{KindOf(c.format), static_cast<const uint8_t *>(m.pData), m.RowPitch, c.width,
+                                       c.height, c.flip_u, c.flip_v},
+                         i == 0, w, h, rgb.data());
             context_->Unmap(c.staging.Get(), 0);
         }
-        uint8_t *out = Pixels();
-        for (size_t p = 0; status == kCaptureOk && p < size_t{w} * h; ++p) {
-            for (int k = 0; k < 3; ++k) {
-                out[p * 4 + k] = LinearToSrgb(rgb[p * 3 + k]);
-            }
-            out[p * 4 + 3] = 255;
+        if (status == kCaptureOk) {
+            pixels::ToSrgb8(rgb.data(), size_t{w} * h, Pixels());
         }
     }
     shared->capture.width = status == kCaptureOk ? w : 0;

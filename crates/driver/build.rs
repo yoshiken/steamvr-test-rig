@@ -1,5 +1,12 @@
 fn main() {
-    for file in ["driver.cpp", "direct.cpp", "direct.h", "shared.h"] {
+    for file in [
+        "driver.cpp",
+        "direct.cpp",
+        "direct.h",
+        "pixels.cpp",
+        "pixels.h",
+        "shared.h",
+    ] {
         println!("cargo:rerun-if-changed=shim/{file}");
     }
     if std::env::var("CARGO_CFG_WINDOWS").is_err() {
@@ -14,6 +21,7 @@ fn main() {
         .flag_if_supported("/utf-8")
         .file("shim/driver.cpp")
         .file("shim/direct.cpp")
+        .file("shim/pixels.cpp")
         .compile("steamvr_test_rig_driver");
     println!("cargo:rustc-link-lib=d3d11");
     println!("cargo:rustc-link-lib=dxgi");

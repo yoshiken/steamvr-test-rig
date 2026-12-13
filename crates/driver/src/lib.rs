@@ -1,5 +1,5 @@
-//! A SteamVR driver for tests only: a headset and two Index-like controllers whose poses
-//! and inputs come from shared memory that `steamvr-test-rig` writes, with a windowless
+//! A SteamVR driver for tests only: a headset, controllers and trackers whose poses,
+//! inputs and hand skeletons come from shared memory that `steamvr-test-rig` writes, with a windowless
 //! direct-mode display that hands the rig what the headset would show. Only the isolated
 //! SteamVR `steamvr-test-rig` lays out loads it; nothing registers it with the user's
 //! SteamVR. All of it is in `shim/`.
@@ -24,3 +24,6 @@ pub unsafe extern "C" fn HmdDriverFactory(
 ) -> *mut std::ffi::c_void {
     steamvr_test_rig_factory(interface_name, return_code)
 }
+
+#[cfg(all(test, windows))]
+mod pixels;
