@@ -10,7 +10,7 @@
 //! {"frame": 120,
 //!  "left": {"trigger": 0.5, "trigger_click": false, …, "stick": [0, 0], "pose": {"active": true, "at": [x, y, z]}},
 //!  "right": {…},
-//!  "skeleton": {"left": {"active": true, "curl": [5 fingers]}, "right": {…}},
+//!  "skeleton": {"left": {"active": true, "curl": [5 fingers], "tips": [5 × [x, y, z]]}, "right": {…}},
 //!  "waist": {"active": false, "at": null},
 //!  "haptics": 12}
 //! ```
@@ -404,7 +404,27 @@ mod reader {
                     (get(a, vr::EVRSummaryType_VRSummaryType_FromDevice, &mut s) == 0)
                         .then(|| s.flFingerCurl.map(round))
                 });
-                json!({ "active": active, "curl": curl })
+                // Where the fingertips are in the hand's space, as an app that draws the hand
+                // reads them.
+                let mut bones = [std::mem::zeroed::<vr::VRBoneTransform_t>(); 31];
+                let tips = i.GetSkeletalBoneData.and_then(|get| {
+                    (get(
+                        a,
+                        vr::EVRSkeletalTransformSpace_VRSkeletalTransformSpace_Model,
+                        vr::EVRSkeletalMotionRange_VRSkeletalMotionRange_WithoutController,
+                        bones.as_mut_ptr(),
+                        31,
+                    ) == 0)
+                        .then(|| {
+                            (0..5)
+                                .map(|d| {
+                                    let p = bones[crate::skeleton::tip(d)].position.v;
+                                    [round(p[0]), round(p[1]), round(p[2])]
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                });
+                json!({ "active": active, "curl": curl, "tips": tips })
             };
             json!({
                 "frame": self.frame,

@@ -75,6 +75,7 @@ constexpr const char *kSection = "driver_steamvr_test_rig";
 // tracked: 0 out of range, 1 tracking, 2 switched off (steamvr_test_rig::tracked).
 constexpr uint32_t kTracking = 1;
 constexpr uint32_t kOff = 2;
+using rig::kBones;
 
 int32_t Setting(const char *key, int32_t fallback) {
     vr::EVRSettingsError error = vr::VRSettingsError_None;
@@ -284,8 +285,7 @@ class Controller : public vr::ITrackedDeviceServerDriver {
             ActivateVive(c);
         }
         vr::VRDriverInput()->CreateHapticComponent(c, "/output/haptic", &haptic_);
-        // A hand skeleton, so apps' skeleton actions are active. Its bones are a fixed
-        // placeholder (all at the wrist, unrotated), not a hand shape.
+        // A hand skeleton: the rig computes its bones from the finger curls it was given.
         vr::VRDriverInput()->CreateSkeletonComponent(
             c, left_ ? "/input/skeleton/left" : "/input/skeleton/right",
             left_ ? "/skeleton/hand/left" : "/skeleton/hand/right", "/pose/raw",
@@ -305,7 +305,7 @@ class Controller : public vr::ITrackedDeviceServerDriver {
     vr::DriverPose_t GetPose() override { return pose_; }
 
     // `connected`: this kind is the one in use; the other is switched off.
-    void Update(const Hand &hand, bool connected) {
+    void Update(const Hand &hand, bool connected, const rig::Bone (&bones)[kBones]) {
         if (index_ == vr::k_unTrackedDeviceIndexInvalid) {
             return;
         }
@@ -313,7 +313,7 @@ class Controller : public vr::ITrackedDeviceServerDriver {
         vr::VRServerDriverHost()->TrackedDevicePoseUpdated(index_, pose_, sizeof(pose_));
         if (connected) {
             inputs_.Update(hand);
-            UpdateSkeleton();
+            UpdateSkeleton(bones);
         }
     }
 
@@ -321,17 +321,18 @@ class Controller : public vr::ITrackedDeviceServerDriver {
     bool Left() const { return left_; }
 
   private:
-    static constexpr uint32_t kBones = 31;  // OpenVR's hand skeleton
-
-    void UpdateSkeleton() const {
+    void UpdateSkeleton(const rig::Bone (&from)[kBones]) const {
         if (skeleton_ == vr::k_ulInvalidInputComponentHandle) {
             return;
         }
         vr::VRBoneTransform_t bones[kBones];
-        for (auto &b : bones) {
-            b.position = {0.0f, 0.0f, 0.0f, 1.0f};
-            b.orientation = {1.0f, 0.0f, 0.0f, 0.0f};
+        for (uint32_t i = 0; i < kBones; ++i) {
+            const auto &p = from[i].position;
+            const auto &q = from[i].orientation;
+            bones[i].position = {p[0], p[1], p[2], p[3]};
+            bones[i].orientation = {q[0], q[1], q[2], q[3]};
         }
+        // The same bones for both ranges: the rig's hand has no controller in it to limit it.
         auto *input = vr::VRDriverInput();
         input->UpdateSkeletonComponent(skeleton_, vr::VRSkeletalMotionRange_WithController, bones, kBones);
         input->UpdateSkeletonComponent(skeleton_, vr::VRSkeletalMotionRange_WithoutController, bones, kBones);
@@ -470,11 +471,19 @@ class Provider : public vr::IServerTrackedDeviceProvider {
         Hand hands[2]{};
         hands[0].rotation[0] = hands[1].rotation[0] = 1.0f;
         rig::Tracker trackers[rig::kTrackers]{};
+        // Until the rig has written a skeleton: every bone at the wrist, unrotated.
+        rig::Bone bones[2][kBones];
+        for (auto &hand : bones) {
+            for (auto &b : hand) {
+                b = rig::Bone{{0.0f, 0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 0.0f}};
+            }
+        }
         uint32_t kind = rig::kControllersIndex;
         if (s) {
             std::memcpy(&head, const_cast<const Head *>(&s->head), sizeof(head));
             std::memcpy(hands, const_cast<const Hand *>(s->hands), sizeof(hands));
             std::memcpy(trackers, const_cast<const rig::Tracker *>(s->trackers), sizeof(trackers));
+            std::memcpy(bones, const_cast<const rig::Bone(*)[kBones]>(s->bones), sizeof(bones));
             kind = s->controllers == rig::kControllersVive ? rig::kControllersVive : rig::kControllersIndex;
             s->driver_frames = s->driver_frames + 1;
         }
@@ -502,8 +511,8 @@ class Provider : public vr::IServerTrackedDeviceProvider {
         }
         head_.Update(head);
         for (uint32_t k = 0; k < 2; ++k) {
-            hands_[k][0].Update(hands[0], k == kind);
-            hands_[k][1].Update(hands[1], k == kind);
+            hands_[k][0].Update(hands[0], k == kind, bones[0]);
+            hands_[k][1].Update(hands[1], k == kind, bones[1]);
         }
         for (uint32_t i = 0; i < rig::kTrackers; ++i) {
             trackers_[i].Update(trackers[i]);

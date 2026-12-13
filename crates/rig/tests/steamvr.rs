@@ -569,6 +569,46 @@ fn inputs_reach_an_app_through_steamvr_input() {
         report,
         &json!({ "skeleton.right.active": true, "skeleton.left.active": true }),
     );
+    // Finger curls: an app reads the curl the rig was given (SteamVR's summary of the
+    // skeleton) and the fingertips where the rig's skeleton puts them.
+    for fingers in [[1.0; 5], [0.0, 1.0, 0.0, 1.0, 0.0], [0.5; 5], [0.0; 5]] {
+        rig.ok(json!({ "cmd": "hand", "hand": "right", "from": RIGHT, "at": AHEAD, "fingers": fingers }));
+        let model =
+            steamvr_test_rig::skeleton::model(&steamvr_test_rig::skeleton::hand(false, fingers));
+        let mut see = json!({ "skeleton.right.curl": { "within": [fingers, 0.06] } });
+        for d in 0..5 {
+            let tip =
+                steamvr_test_rig::geometry::origin(&model[steamvr_test_rig::skeleton::tip(d)]);
+            see[format!("skeleton.right.tips.{d}")] = json!({ "within": [tip, 0.002] });
+        }
+        report_shows(report, &see);
+    }
+    // Without them, the controls curl the fingers under them.
+    for (set, curl) in [
+        (json!({ "trigger": true }), [0.0, 1.0, 0.0, 0.0, 0.0]),
+        (
+            json!({ "grip": 1, "a_touch": true }),
+            [0.5, 0.0, 1.0, 1.0, 1.0],
+        ),
+    ] {
+        let mut hand = json!({ "cmd": "hand", "hand": "right", "from": RIGHT, "at": AHEAD });
+        hand.as_object_mut()
+            .unwrap()
+            .extend(set.as_object().unwrap().clone());
+        rig.ok(hand);
+        report_shows(
+            report,
+            &json!({ "skeleton.right.curl": { "within": [curl, 0.06] } }),
+        );
+    }
+    rig.ok(json!({ "cmd": "hand", "hand": "left", "from": [-0.2, 1.0, -0.3], "fingers": [1, 0, 0, 0, 0.5] }));
+    report_shows(
+        report,
+        &json!({
+            "skeleton.left.curl": { "within": [[1, 0, 0, 0, 0.5], 0.06] },
+            "skeleton.right.curl": { "within": [[0.5, 0, 1, 1, 1], 0.06] },
+        }),
+    );
     rig.ok(json!({ "cmd": "tracker", "index": 0, "from": [0.1, 0.95, 0.05] }));
     report_shows(
         report,
@@ -598,7 +638,7 @@ fn inputs_reach_an_app_through_steamvr_input() {
         ),
         (
             json!({ "trigger": true }),
-            json!({ "right.trigger": 1.0, "right.trigger_click": true }),
+            json!({ "right.trigger": 1.0, "right.trigger_click": true, "skeleton.right.curl.1": { "within": [1, 0.06] } }),
         ),
         (
             json!({ "menu": true }),

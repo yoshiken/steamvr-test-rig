@@ -112,6 +112,7 @@ impl Rig {
             pad_click,
             grip,
             menu,
+            fingers,
             aim_part,
             duration_ms,
         } = command
@@ -136,6 +137,17 @@ impl Rig {
             pad_click: u32::from(pad_click),
             grip: grip.clamp(0.0, 1.0),
             menu: u32::from(menu),
+            fingers: fingers.unwrap_or_else(|| {
+                let thumb_down = a
+                    || a_touch
+                    || b
+                    || b_touch
+                    || stick_click
+                    || stick_touch
+                    || stick != [0.0; 2]
+                    || pad.is_some();
+                crate::skeleton::from_controls(trigger.value(), grip.clamp(0.0, 1.0), thumb_down)
+            }),
             ..self.pointing(hand, from, at, up, aim_part)?
         };
         if duration_ms == 0 {

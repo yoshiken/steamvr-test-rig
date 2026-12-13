@@ -265,6 +265,12 @@ pub enum Command {
         /// Application menu button (Vive).
         #[serde(default)]
         menu: bool,
+        /// How far each finger is curled, 0..=1: thumb, index, middle, ring, pinky (the
+        /// hand's skeleton). Absent: as the controls say ([`crate::skeleton::from_controls`]):
+        /// the trigger curls the index finger, the grip the other three, and the thumb is
+        /// half curled while it touches a button, the stick or the trackpad.
+        #[serde(default)]
+        fingers: Option<[f32; 5]>,
         /// Point with the controller's aim part, as in [`Command::Aim`].
         #[serde(default)]
         aim_part: bool,
@@ -603,6 +609,7 @@ mod tests {
                 pad_click: false,
                 grip: 0.0,
                 menu: false,
+                fingers: None,
                 aim_part: false,
                 duration_ms: 0,
             }
@@ -611,6 +618,17 @@ mod tests {
             parse(r#"{"cmd":"hand","hand":"right","tracked":2}"#),
             Command::Hand { tracked: 2, .. }
         ));
+        assert!(matches!(
+            parse(r#"{"cmd":"hand","hand":"right","fingers":[0,1,0.5,0.5,0]}"#),
+            Command::Hand {
+                fingers: Some([0.0, 1.0, 0.5, 0.5, 0.0]),
+                ..
+            }
+        ));
+        assert!(
+            serde_json::from_str::<Command>(r#"{"cmd":"hand","hand":"left","fingers":[1,1]}"#)
+                .is_err()
+        );
         assert!(serde_json::from_str::<Command>(r#"{"cmd":"fly"}"#).is_err());
     }
 

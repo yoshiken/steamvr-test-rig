@@ -16,7 +16,7 @@
 #![warn(missing_docs)]
 
 /// Name of the shared memory (the user's session).
-pub const NAME: &str = "Local\\steamvr-test-rig-v3";
+pub const NAME: &str = "Local\\steamvr-test-rig-v4";
 /// The version of the JSON protocol (in the `ready` line). 0.x: it changes when it must.
 pub const PROTOCOL: u32 = 1;
 /// First field of [`Shared`] once the rig has set it up.
@@ -116,6 +116,9 @@ pub struct Hand {
     pub velocity: [f32; 3],
     /// Angular velocity, axis times radians per second (raw tracking space).
     pub angular_velocity: [f32; 3],
+    /// How far each finger is curled, 0..=1: thumb, index, middle, ring, pinky. The rig
+    /// turns it into the hand's skeleton ([`Shared::bones`]); the driver reads only that.
+    pub fingers: [f32; 5],
 }
 
 impl Default for Hand {
@@ -142,6 +145,7 @@ impl Default for Hand {
             menu: 0,
             velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
+            fingers: [0.0; 5],
         }
     }
 }
@@ -259,7 +263,7 @@ pub mod controllers {
 pub const TRACKERS: usize = 8;
 
 /// Where the captured picture starts in the shared memory.
-pub const PIXELS_OFFSET: usize = 1024;
+pub const PIXELS_OFFSET: usize = 4096;
 /// The largest capture side.
 pub const MAX_SIDE: u32 = 2048;
 /// The size of the shared memory: [`Shared`], then room for a [`MAX_SIDE`]² picture.
@@ -285,6 +289,18 @@ pub struct Shared {
     pub trackers: [Tracker; TRACKERS],
     /// Vibration asked of the left and right hand (written by the driver).
     pub haptics: [Haptic; 2],
+    /// The left and right hand's skeleton ([`skeleton`]), bones in parent space.
+    pub bones: [[Bone; skeleton::BONES]; 2],
+}
+
+/// A bone of a hand skeleton, as OpenVR's `VRBoneTransform_t`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bone {
+    /// Position in the parent bone's space, `x, y, z, 1`.
+    pub position: [f32; 4],
+    /// Orientation in the parent bone's space, `w, x, y, z`.
+    pub orientation: [f32; 4],
 }
 
 /// The rotation whose −Z points from `from` toward `at`, `w, x, y, z`, with +Y as close to
@@ -340,6 +356,7 @@ pub mod logs;
 pub mod predicate;
 pub mod probe;
 pub mod setup;
+pub mod skeleton;
 
 #[cfg(windows)]
 mod d3d;
@@ -431,11 +448,12 @@ mod tests {
     fn the_layout_matches_the_driver() {
         // crates/driver/shim/driver.cpp static_asserts the same sizes.
         assert_eq!(std::mem::size_of::<Head>(), 36);
-        assert_eq!(std::mem::size_of::<Hand>(), 128);
+        assert_eq!(std::mem::size_of::<Hand>(), 148);
         assert_eq!(std::mem::size_of::<Capture>(), 32);
         assert_eq!(std::mem::size_of::<Tracker>(), 36);
         assert_eq!(std::mem::size_of::<Haptic>(), 16);
-        assert_eq!(std::mem::size_of::<Shared>(), 656);
+        assert_eq!(std::mem::size_of::<Bone>(), 32);
+        assert_eq!(std::mem::size_of::<Shared>(), 2680);
         const _: () = assert!(std::mem::size_of::<Shared>() <= PIXELS_OFFSET);
     }
 }

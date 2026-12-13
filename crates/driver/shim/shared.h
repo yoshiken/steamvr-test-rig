@@ -36,6 +36,7 @@ struct Hand {
     uint32_t menu;
     float velocity[3];          // m/s, while it moves
     float angular_velocity[3];  // axis × rad/s
+    float fingers[5];           // the rig turns these into Shared::bones
 };
 // Added by the driver the first time `present` is set; its role comes from SteamVR's
 // `trackers` setting.
@@ -55,6 +56,10 @@ struct Haptic {
 // A capture: the rig sets `eye` and bumps `request`; on its next frame the driver writes the
 // picture (straight RGBA, sRGB, `width` × `height`, rows packed) at kPixelsOffset, then sets
 // `done` to `request`.
+struct Bone {
+    float position[4];     // x, y, z, 1
+    float orientation[4];  // w, x, y, z
+};
 struct Capture {
     uint32_t request;
     uint32_t done;
@@ -74,21 +79,24 @@ struct Shared {
     uint32_t controllers;  // kControllers*
     Tracker trackers[8];
     Haptic haptics[2];
+    Bone bones[2][31];  // the hands' skeletons (kBones each), in parent space
 };
 static_assert(sizeof(Head) == 36, "Head layout");
-static_assert(sizeof(Hand) == 128, "Hand layout");
+static_assert(sizeof(Hand) == 148, "Hand layout");
 static_assert(sizeof(Capture) == 32, "Capture layout");
 static_assert(sizeof(Tracker) == 36, "Tracker layout");
 static_assert(sizeof(Haptic) == 16, "Haptic layout");
-static_assert(sizeof(Shared) == 656, "Shared layout");
+static_assert(sizeof(Bone) == 32, "Bone layout");
+static_assert(sizeof(Shared) == 2680, "Shared layout");
 
 constexpr uint32_t kMagic = 0x53545652;
-constexpr wchar_t kName[] = L"Local\\steamvr-test-rig-v3";
-constexpr size_t kPixelsOffset = 1024;
+constexpr wchar_t kName[] = L"Local\\steamvr-test-rig-v4";
+constexpr size_t kPixelsOffset = 4096;
 constexpr uint32_t kMaxSide = 2048;
 constexpr size_t kMapSize = kPixelsOffset + size_t{kMaxSide} * kMaxSide * 4;
 
 constexpr uint32_t kTrackers = 8;
+constexpr uint32_t kBones = 31;  // OpenVR's hand skeleton
 constexpr uint32_t kControllersIndex = 0;
 constexpr uint32_t kControllersVive = 1;
 

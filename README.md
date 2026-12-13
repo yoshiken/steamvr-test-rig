@@ -145,6 +145,14 @@ Hand inputs (all optional; what a controller lacks is ignored):
 | `pad` `[x, y]` (touching there), `pad_click` | trackpad position and touch; `pad_click` is full force | trackpad position, touch, click |
 | `grip` 0..1 | grip value and force | grip button (past 0.5) |
 | `menu` | | application menu |
+| `fingers` `[thumb, index, middle, ring, pinky]` 0..1 | hand skeleton | hand skeleton |
+
+`fingers` curls the fingers of the hand's skeleton (0 straight, 1 a fist). Without it the
+controls curl the fingers under them: the trigger the index finger, the grip the other three,
+and the thumb is half curled while it touches a button, the stick or the trackpad. An app
+reads about the curl given as SteamVR's skeletal summary (`GetSkeletalSummaryData`), and the
+bones (`GetSkeletalBoneData`) as `steamvr_test_rig::skeleton` makes them: a plain hand
+model with Valve's bone axes, not Valve's reference hand.
 
 `until` maps paths in the answer (`visible`, `scene.pid`, `regions.0`, `right.count`: keys
 and array indices joined by dots) to conditions. A condition is a value the field must equal,
@@ -226,7 +234,7 @@ name for it: SteamVR keys apps by program name, and the rig itself is connected 
 With `--report FILE`, that scene app reads input as a SteamVR Input app does (an action
 manifest with bindings for Index controllers, Vive wands and a waist tracker) and writes what
 it got to `FILE` a few times a second: each hand's buttons, touches, axes and pose, the
-skeletons, the waist pose, and with `--pulse` it vibrates through a haptic action. The rig's
+skeletons (finger curl and fingertips), the waist pose, and with `--pulse` it vibrates through a haptic action. The rig's
 own tests use it to check that each input reaches an app.
 
 SteamVR runs once per machine, so the rig and a real headset cannot be used at the same
@@ -264,11 +272,11 @@ for the driver); `cargo tree` lists them all.
 
 - `crates/driver`: the SteamVR driver (`driver_steamvr_test_rig.dll`, Rust with a thin C++
   shim over OpenVR's driver header). Each frame it reads the headset and the hands from the
-  shared memory `Local\steamvr-test-rig-v3` and reports them, and the vibration apps ask
+  shared memory `Local\steamvr-test-rig-v4` and reports them, and the vibration apps ask
 for back. A kind of controller joins SteamVR the first time it is used and stays, switched
 off while the other is in use (SteamVR cannot take a device away); a tracker joins the first
-time it is moved. Controllers have a hand skeleton so skeleton actions are active, but its
-bones are a fixed placeholder, not a hand shape. The headset's display is in
+time it is moved. The rig turns each hand's finger curls into a hand skeleton (31 bones)
+in the shared memory, and the driver gives it to SteamVR for both motion ranges. The headset's display is in
   driver direct mode (`IVRDriverDirectModeComponent`): no window; the compositor renders
   into textures the driver makes and hands it each frame's layers (the scene app's picture,
   then overlays and SteamVR's UI, already drawn for each eye). When the rig asks for a

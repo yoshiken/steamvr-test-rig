@@ -76,11 +76,16 @@ impl Devices {
         unsafe { addr_of!((*self.view).head).read_volatile() }
     }
 
-    /// Sets hand `i` (0 = left, 1 = right) for the driver's next frame.
+    /// Sets hand `i` (0 = left, 1 = right) for the driver's next frame, with the skeleton
+    /// its finger curls make.
     pub fn set_hand(&self, i: usize, hand: Hand) {
         assert!(i < 2, "hand {i}");
+        let bones = crate::skeleton::hand(i == 0, hand.fingers);
         // SAFETY: as above.
-        unsafe { addr_of_mut!((*self.view).hands[i]).write_volatile(hand) }
+        unsafe {
+            addr_of_mut!((*self.view).bones[i]).write_volatile(bones);
+            addr_of_mut!((*self.view).hands[i]).write_volatile(hand);
+        }
     }
 
     /// Hand `i` as last set.
