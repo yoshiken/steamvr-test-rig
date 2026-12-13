@@ -1,0 +1,39 @@
+name: Release
+
+# Push a tag such as v0.2.0 to build and publish a release. Run the tests against a real
+# SteamVR (`cargo test -- --ignored`) before tagging: CI has no SteamVR.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    # Windows PowerShell: on every Windows runner, and on a developer's machine for `act`.
+    shell: powershell
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+      - run: cargo build --workspace --release
+      - name: Package
+        run: |
+          $name = "steamvr-test-rig-${{ github.ref_name }}-windows-x64"
+          $dir = "dist/$name"
+          New-Item -ItemType Directory -Force "$dir/clients/csharp" | Out-Null
+          Copy-Item target/release/steamvr-test-rig.exe, target/release/driver_steamvr_test_rig.dll, README.md, LICENSE $dir
+          Copy-Item crates/driver/third_party/openvr/LICENSE "$dir/LICENSE-openvr_driver"
+          Copy-Item clients/csharp/SteamVrTestRig.cs "$dir/clients/csharp"
+          Compress-Archive -Path "$dir/*" -DestinationPath "dist/$name.zip"
+          (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" | Out-File -Encoding ascii "dist/$name.zip.sha256"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/*.zip dist/*.sha256 --title "${{ github.ref_name }}" --generate-notes --prerelease
