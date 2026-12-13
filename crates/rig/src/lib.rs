@@ -363,6 +363,8 @@ mod d3d;
 #[cfg(windows)]
 pub mod desktop;
 #[cfg(windows)]
+pub mod lifetime;
+#[cfg(windows)]
 mod scene;
 #[cfg(windows)]
 mod session;

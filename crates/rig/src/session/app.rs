@@ -9,14 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use serde_json::{json, Value};
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, IsProcessInJob, JobObjectBasicAccountingInformation,
+    JobObjectBasicProcessIdList, QueryInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -44,7 +42,7 @@ impl App {
         let out = File::create(log).map_err(|e| format!("{}: {e}", log.display()))?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
         // SAFETY: plain Win32 calls on handles this function owns.
-        let job = unsafe { kill_on_close_job()? };
+        let job = unsafe { crate::lifetime::kill_on_close_job()? };
         let mut command = Command::new(exe);
         command
             .args(args)
@@ -189,22 +187,6 @@ impl Drop for App {
             let _ = CloseHandle(self.job);
         }
     }
-}
-
-unsafe fn kill_on_close_job() -> Result<HANDLE, String> {
-    let job = CreateJobObjectW(None, PCWSTR::null()).map_err(|e| format!("job object: {e}"))?;
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if let Err(e) = SetInformationJobObject(
-        job,
-        JobObjectExtendedLimitInformation,
-        std::ptr::from_ref(&limits).cast::<c_void>(),
-        size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-    ) {
-        let _ = CloseHandle(job);
-        return Err(format!("job object: {e}"));
-    }
-    Ok(job)
 }
 
 /// The full path of process `pid`'s program, if it can be read.

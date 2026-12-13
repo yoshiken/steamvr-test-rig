@@ -124,7 +124,7 @@ Positions are meters in SteamVR's standing space (+Y up, the headset starts at
 | `events` | `since` (default 0) | SteamVR's events after number `since` (the rig keeps the last 512): `events` (`seq`, `type` such as `DashboardActivated`, `device`, `button`, `pid`), their `types`, and `last` for the next `since`. |
 | `haptics` | | Per hand (`left`, `right`): `count` of vibrations asked so far, and the last one's `duration`, `frequency`, `amplitude`. |
 | `wait` | `query` (a `poses`, `overlay`, `setting`, `capture`, `compare`, `state`, `haptics`, `events` or `logs` command), `until` (conditions, below), `timeout_ms` (default 10000) | Repeats `query` every 50 ms until its answer meets `until`, and answers with it (plus `waited_ms`). Fails after `timeout_ms`, with the last answer in the error. |
-| `launch` | `exe`, `args`, `cwd`, `env` (more variables), `log` (default `<logs>/app.txt`) | Starts the app under test with the isolated SteamVR's environment, its stdout and stderr going to `log`. It runs in a Job Object: it ends with the rig (or `kill`), with every process it started. One at a time: launching again ends the last one. Answers `pid`, `log`. |
+| `launch` | `exe`, `args`, `cwd`, `env` (more variables), `log` (default `<logs>/app.txt`) | Starts the app under test with the isolated SteamVR's environment, its stdout and stderr going to `log`. It runs in a Job Object: it ends with the rig (or `kill`), with every process it started. One at a time: launching again ends the last one. Answers `pid`, `log`. A Unity player writes its log to a file of its own unless told otherwise: pass `-logFile -` in `args` to have it in `log`. |
 | `kill` | | Ends the launched app and what it started. Answers its `exit_code`. |
 | `logs` | `lines` (default 50) | The last lines of `vrserver`, `vrcompositor` and the launched app's log. |
 | `setting` | `section`, `key`, `kind` (`float`/`int`/`bool`/`string`, default float) | Reads a SteamVR setting. |
@@ -238,7 +238,10 @@ skeletons (finger curl and fingertips), the waist pose, and with `--pulse` it vi
 own tests use it to check that each input reaches an app.
 
 SteamVR runs once per machine, so the rig and a real headset cannot be used at the same
-time: the rig refuses to start while SteamVR runs, and stops it when it ends.
+time: the rig refuses to start while SteamVR runs, and stops it when it ends. It ends it
+even when it is killed (a test runner giving up, a crash): `serve` puts itself in a Job
+Object that ends everything it started, SteamVR and the launched app included, when the rig
+goes.
 
 ### C# client
 

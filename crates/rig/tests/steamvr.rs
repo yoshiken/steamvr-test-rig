@@ -687,3 +687,39 @@ fn look_at_the_wrist(rig: &mut Rig) {
     let dot: f64 = (0..3).map(|i| f[i].as_f64().unwrap() * to[i] / len).sum();
     assert!(dot > 0.99, "looking at the left hand: {poses} {look}");
 }
+
+/// Killing the rig (a test runner that gives up, a crash) ends SteamVR and the launched app
+/// with it: nothing is left on the hidden desktop to block the next run.
+#[test]
+#[ignore = "starts a real (isolated) SteamVR"]
+fn killing_the_rig_ends_steamvr_and_the_app() {
+    let _turn = one_at_a_time();
+    let root = concat!(env!("CARGO_TARGET_TMPDIR"), "/steamvr-killed");
+    let (mut rig, _ready) = Rig::serve(root);
+    rig.ok(json!({ "cmd": "start", "scene": false }));
+    rig.ok(json!({ "cmd": "launch", "exe": app_copy("killed-app"), "args": ["scene-app", "--detached"] }));
+    rig.ok(json!({
+        "cmd": "wait", "query": { "cmd": "state" },
+        "until": { "scene.launched": true }, "timeout_ms": 30000,
+    }));
+    let running = || {
+        ["vrserver.exe", "vrcompositor.exe", "killed-app.exe"]
+            .into_iter()
+            .filter(|image| steamvr_test_rig::setup::running(image))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(running().len(), 3, "{:?}", running());
+
+    rig.child.kill().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !running().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let left = running();
+    // Whatever happened, leave the machine clean for the next test.
+    steamvr_test_rig::setup::stop_steamvr(&["killed-app.exe".into()]);
+    assert!(
+        left.is_empty(),
+        "still running after the rig was killed: {left:?}"
+    );
+}

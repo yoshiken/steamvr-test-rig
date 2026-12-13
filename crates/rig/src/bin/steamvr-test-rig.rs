@@ -91,6 +91,15 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // SteamVR, the launched app and the rest end with the rig, even when it is killed. The
+    // copy on the hidden desktop inherits the job from here.
+    #[cfg(windows)]
+    if args.command == "serve" && !steamvr_test_rig::desktop::inside() {
+        if let Err(e) = steamvr_test_rig::lifetime::end_all_with_this_process() {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
     #[cfg(windows)]
     if args.command == "serve" && !args.visible && !steamvr_test_rig::desktop::inside() {
         match steamvr_test_rig::desktop::run_hidden() {
