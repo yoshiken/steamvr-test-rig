@@ -1,0 +1,4 @@
+[env]
+# The OpenVR SDK that the openvr_bindings crate builds asks for CMake < 3.5, which CMake 4
+# (GitHub's Windows runners, recent Visual Studio) refuses without this.
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
